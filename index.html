@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PayBridge · Проверка публикации</title>
+<style>body{background:#0a1627;color:#eff8ff;font:18px system-ui;margin:0;display:grid;min-height:100vh;place-items:center}main{width:min(84vw,430px)}strong{color:#9fe9db}h1{font-size:32px}button,output{padding:14px;margin:6px 0;font:inherit;border-radius:10px;border:none}button{background:#ffd58a;color:#142030;cursor:pointer}output{display:block;background:#142c47}small{display:block;margin-top:24px;color:#b4c5db}</style>
+<main><strong>PayBridge · DEMO</strong><h1>Расчёт заказа</h1><p>Блокнот · 12 USD</p><button id="inc">Добавить блокнот</button> <button id="reset">Сбросить</button><output id="sum">0 USD</output><small>Тест без оплаты · PB-RELEASE-A</small></main>
+<script>
+let count=0
+const render=()=>document.querySelector('#sum').textContent=count*12+' USD'
+document.querySelector('#inc').onclick=()=>{count++;render()}
+document.querySelector('#reset').onclick=()=>{count=0;render()}
+</script></html>

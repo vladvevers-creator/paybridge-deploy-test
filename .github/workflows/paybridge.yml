@@ -1,0 +1,168 @@
+name: PayBridge
+on:
+  workflow_dispatch:
+    inputs:
+      ticket:
+        description: PayBridge release ID
+        required: true
+        type: string
+permissions:
+  contents: write
+  id-token: write
+concurrency:
+  group: paybridge-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - name: Browser tools
+        run: python3 -m pip install --quiet playwright==1.56.0
+      - name: Apply and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TICKET: ${{ inputs.ticket }}
+        run: |
+          gh auth setup-git
+          python3 - <<'PY'
+          import os,sys,tempfile,json,subprocess as sp,hashlib,time,urllib.request as http,re,socket,ipaddress,http.client as hc
+          from urllib.parse import urlsplit
+          from pathlib import Path
+          def check(v):
+           if not v:raise ValueError('Safety check failed')
+          ticket=os.environ['TICKET']
+          check(re.fullmatch('[a-f0-9]{48}',ticket))
+          repo,ref,base=map(os.environ.get,['GITHUB_REPOSITORY','GITHUB_REF','GITHUB_SHA'])
+          origin='https://github.com/'+repo+'.git'
+          def call(action,**kw):
+           req=http.Request(os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']+'&audience=paybridge36-'+ticket,headers={'Authorization':'Bearer '+os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
+           jwt=json.load(http.urlopen(req,timeout=12))['value']
+           req=http.Request('https://digitaldoor.global/paybridge/api/history',json.dumps(dict(ticket=ticket,action=action,jwt=jwt,**kw)).encode(),{'Content-Type':'application/json','X-PB-Release':'36'})
+           return json.load(http.urlopen(req,timeout=20))
+          def get(address):
+           u=urlsplit(address)
+           check(u.scheme=='https' and u.netloc==urlsplit(job['url']).netloc and not u.username and u.port==None)
+           ip=socket.gethostbyname(u.hostname)
+           a=ipaddress.ip_address(ip)
+           check(a.is_global and not a.is_multicast)
+           c=hc.HTTPSConnection(u.hostname,timeout=8)
+           c._create_connection=lambda *args,**kw:socket.create_connection((ip,443),timeout=8)
+           try:
+            c.request('GET',u.path or '/',headers={'Cache-Control':'no-cache','User-Agent':'PayBridge/36'})
+            r=c.getresponse()
+            check(r.status==200)
+            return r.read(3000000),r.getheader('Content-Type','text/plain')
+           finally:c.close()
+          def click(expected):
+           from playwright.sync_api import sync_playwright
+           def intercept(route):
+            r=route.request
+            try:
+             check(r.method=='GET' and r.resource_type in ('script','document','stylesheet','image','font'))
+             if r.resource_type=='document':check(r.url==job['url'])
+             data,mime=get(r.url)
+             route.fulfill(body=data,content_type=mime)
+            except Exception:route.abort()
+           with sync_playwright() as w:
+            browser=w.chromium.launch(executable_path='/usr/bin/google-chrome',chromium_sandbox=True,env={k:os.environ[k] for k in ('HOME','PATH')})
+            try:
+             ctx=browser.new_context(locale='en-US',service_workers='block',accept_downloads=False)
+             ctx.route('**/*',intercept);ctx.route_web_socket('**/*',lambda ws:ws.close())
+             p=ctx.new_page();p.set_default_timeout(6000)
+             p.goto(job['url'],wait_until='domcontentloaded',timeout=18000)
+             visible=p.get_by_text(expected,exact=False).first
+             check(not visible.is_visible())
+             p.locator('#'+job['button']).click()
+             visible.wait_for(state='visible')
+            finally:browser.close()
+          def healthy(new,wait=135):
+           end=time.monotonic()+wait
+           while True:
+            try:
+             s=get(job['url'])[0].decode('utf8')
+             check(job['after' if new else 'before'] in s and job['before' if new else 'after'] not in s)
+             if job['button']:click(job['newText' if new else 'oldText'])
+             print('Verified', 'new' if new else 'original',flush=True)
+             return True
+            except Exception as e:
+             if time.monotonic()>=end:
+              print('Verification failed',type(e).__name__,flush=True)
+              return False
+             time.sleep(6)
+          def git(*args,data=None):
+           x=sp.run(['git','-c','core.hooksPath=/dev/null','-c','user.name=PayBridge','-c','user.email=paybridge@users.noreply.github.com',*args],input=data,capture_output=True,timeout=45,env={**os.environ,'GIT_LITERAL_PATHSPECS':'1','GIT_TERMINAL_PROMPT':'0'})
+           check(x.returncode==0)
+           return x.stdout
+          def rev(a):return git('rev-parse',a).strip().decode()
+          def head():return git('ls-remote',origin,ref).split()[0].decode()
+          def commit(tree,parent):return git('commit-tree',tree,'-p',parent,'-m','PayBridge '+ticket[:8]).strip().decode()
+          def push(new,parent):
+           check(head()==parent and rev(new+'^')==parent)
+           try:git('push','--porcelain','--force-with-lease='+ref+':'+parent,origin,new+':'+ref)
+           except Exception:
+            if head()!=new:raise
+           print('HEAD',new,flush=True)
+           check(head()==new)
+          def undo(bad,tree):
+           global state,restored
+           state='conflict'
+           check(head()==bad)
+           restored=commit(tree,bad)
+           push(restored,bad)
+           state='rollback_check_failed'
+           check(rev(restored+'^{tree}')==tree and healthy(False) and head()==restored)
+           state='restored'
+          state='blocked'
+          published=restored=''
+          job=call('claim')
+          try:
+           check(repo.lower()==job['repo'].lower() and ref=='refs/heads/'+job['branch'])
+           with tempfile.TemporaryDirectory() as d:
+            os.chdir(d)
+            git('init','--bare','-q')
+            git('fetch','--no-tags','--depth=2',origin,ref)
+            check(rev('FETCH_HEAD')==base==head())
+            if job['mode']=='rollback':
+             check(job['published']==base and rev(base+'^')==job['base'])
+             published=base
+             undo(base,rev(job['base']+'^{tree}'))
+            else:
+             git('read-tree',base)
+             for n,x in job['files'].items():
+              check(re.fullmatch(r'[\w@() +./-]+',n) and all(a and not a.startswith('.') for a in n.split('/')))
+              row=git('ls-tree','-z',base,'--',n)
+              if row:
+               meta,name=row[:-1].split(b'\t',1)
+               mode,kind,blob=meta.decode().split()
+               check(mode in ('100644','100755') and name.decode()==n and kind=='blob')
+               check(hashlib.sha256(git('cat-file','blob',blob)).hexdigest()==x['old'])
+              else:
+               check(x['old']==None)
+               mode='100644'
+              for p in Path(n).parents:
+               if str(p)!='.':
+                a=git('ls-tree','-z',base,'--',str(p))
+                check(not a or a.startswith(b'040000 tree '))
+              oid=git('hash-object','-w','--stdin',data=x['text'].encode()).strip().decode()
+              git('update-index','--add','--cacheinfo',mode,oid,n)
+             tree=git('write-tree').strip().decode();old=rev(base+'^{tree}')
+             check(tree!=old)
+             state='baseline_failed'
+             check(healthy(False,10))
+             new=commit(tree,base)
+             state='conflict'
+             call('authorize',commit=new)
+             push(new,base)
+             published=new
+             if healthy(True) and head()==new:state='published'
+             else:undo(new,old)
+          finally:
+           print('Result',state,flush=True)
+           for i in range(3):
+            try:call('finish',state=state,published=published,restored=restored);break
+            except Exception:
+             if i==2:raise
+             time.sleep(3)
+          check(state=='published' or (state=='restored' and job['mode']=='rollback'))
+          PY

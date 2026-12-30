@@ -10,4 +10,4 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run paybridge.yml --repo vladvevers-creator/paybridge-deploy-test --ref pb36-site -f ticket=2e2084a308220937b6b1f3259a473948af2da828fd312230
+        run: gh workflow run paybridge.yml --repo vladvevers-creator/paybridge-deploy-test --ref pb36-site -f ticket=851ea595bdeb174c38c6fb2768a68789a019977c28fb44e5

@@ -1,23 +1,70 @@
-name: PayBridge desktop platform checks
+name: PayBridge native verification
 on:
   push:
     branches: [platform-acceptance-34]
 permissions: {}
 jobs:
-  platform:
+  native:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-15, macos-15-intel]
+        os: [macos-15-intel, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+    timeout-minutes: 18
     steps:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify runtime
+      - name: Check pinned helper
         run: |
-          python -c "import tkinter,platform;print(platform.platform(),tkinter.TkVersion)"
-          git --version
-          which ssh
-          which sftp
+          curl --fail --silent --show-error https://digitaldoor.global/paybridge/download/PayBridge-59b7eb29d92a9fe4.pyz -o PayBridge.pyz
+          echo '59b7eb29d92a9fe47b456b9848551e5a5711411ac83b5f64e2186e8e5618f28c  PayBridge.pyz' | shasum -a 256 -c -
+          uname -m
+          python -m pip install pyinstaller playwright
+          python PayBridge.pyz --verify-desktop
+          python PayBridge.pyz --check-paybridge
+      - name: Package and run native app
+        run: |
+          cat > launcher.py <<'PY'
+          import tkinter,tkinter.ttk,tkinter.filedialog,tkinter.messagebox,tkinter.simpledialog
+          import http.server,urllib.request,webbrowser,hashlib,zipfile,threading,difflib,tokenize,ast,html.parser,queue,uuid,ctypes,fcntl,secrets,json,runpy,sys,os
+          import playwright.sync_api
+          runpy.run_path(os.path.join(sys._MEIPASS,'PayBridge.pyz'),run_name='__main__')
+          PY
+          python -m PyInstaller --windowed --name PayBridge --osx-bundle-identifier global.digitaldoor.paybridge.helper --add-data 'PayBridge.pyz:.' --collect-all playwright launcher.py
+          codesign --verify --deep --strict dist/PayBridge.app
+          dist/PayBridge.app/Contents/MacOS/PayBridge --verify-desktop
+          dist/PayBridge.app/Contents/MacOS/PayBridge --check-paybridge
+          mkdir media
+          ditto dist/PayBridge.app media/PayBridge.app
+          ln -s /Applications media/Applications
+          hdiutil create -volname PayBridge -fs HFS+ -srcfolder media PayBridge.dmg
+          hdiutil attach -mountpoint "$RUNNER_TEMP/testmac" -nobrowse -readonly PayBridge.dmg
+          "$RUNNER_TEMP/testmac/PayBridge.app/Contents/MacOS/PayBridge" --verify-desktop
+          hdiutil detach "$RUNNER_TEMP/testmac"
+          shasum -a 256 PayBridge.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper-${{ matrix.os }}
+          path: PayBridge.dmg
+          retention-days: 2
+      - name: WebKit smoke
+        run: |
+          python -m playwright install webkit
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              browser=p.webkit.launch()
+              for device in ['Desktop Safari','iPhone 13']:
+                  opts=p.devices[device].copy()
+                  opts.pop('default_browser_type',None)
+                  tab=browser.new_page(**opts)
+                  tab.goto('https://digitaldoor.global/paybridge/app/?lang=es')
+                  tab.wait_for_selector('#email')
+                  for l in 'ru en es hi ar zh'.split():
+                      tab.click('#flags33 button[lang='+l+']')
+                      assert tab.evaluate('document.documentElement.lang')==l
+                      assert tab.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                  print(device,'PASS')
+              browser.close()
+          PY

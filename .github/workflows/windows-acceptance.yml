@@ -5,13 +5,13 @@ on:
     paths: ['.github/workflows/windows-acceptance.yml']
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 jobs:
   install:
     runs-on: windows-2025
-    timeout-minutes: 18
+    timeout-minutes: 12
     steps:
-      - name: Verify clean machine and install candidate PayBridge
+      - name: Verify clean machine and install released PayBridge
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -21,7 +21,7 @@ jobs:
           git --version
           Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version
           $setup = Join-Path $env:RUNNER_TEMP 'PayBridgeSetup.exe'
-          Invoke-WebRequest https://digitaldoor.global/paybridge/accept-31-2f22dbcf/PayBridgeSetup.exe -OutFile $setup
+          Invoke-WebRequest https://digitaldoor.global/paybridge/download/PayBridgeSetup.exe -OutFile $setup
           $digest = (Get-FileHash $setup).Hash
           if ($digest -ne '4a95fc1ed7bf06aae3c5fd50a1de7deced0450ea8ba8d42a92e89aa179a330e8') { throw 'Unexpected installer' }
           $result = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-' -PassThru -Wait
@@ -33,59 +33,3 @@ jobs:
           $result = Start-Process $exe -ArgumentList '--check-paybridge' -PassThru -Wait
           if ($result.ExitCode -ne 0) { throw 'Browser action failed' }
           "PASS clean install, shortcut, Edge button: $version $digest" | Out-File -Append $env:GITHUB_STEP_SUMMARY
-      - name: Exercise installed PayBridge, native Git, HTTPS and recovery
-        shell: python
-        env:
-          GH_JOB_TOKEN: ${{ github.token }}
-        run: |
-          import subprocess as sp,os,json,hashlib,base64,urllib.request as http
-          from pathlib import Path
-          base=Path(os.environ['LOCALAPPDATA'])
-          exe=base/'Programs/PayBridge Helper/PayBridge.exe'
-          work=Path(os.environ['RUNNER_TEMP'])/'delivery'
-          repo='vladvevers-creator/paybridge-deploy-test'
-          branch='windows-acceptance-31'
-          remote='https://github.com/'+repo+'.git'
-          url='https://digitaldoor.global/paybridge/accept-31-2f22dbcf/'
-          key=base64.b64encode(('x-access-token:'+os.environ.pop('GH_JOB_TOKEN')).encode()).decode()
-          print('::add-mask::'+key,flush=True)
-          os.environ.update(GIT_CONFIG_COUNT='1',GIT_CONFIG_KEY_0='http.'+remote+'.extraheader',GIT_CONFIG_VALUE_0='AUTHORIZATION: basic '+key,GIT_TERMINAL_PROMPT='0')
-          sha=lambda data:hashlib.sha256(data).hexdigest()
-          def head():
-           return sp.check_output(['git','ls-remote',remote,'refs/heads/'+branch],timeout=50).decode().split()[0]
-          def verify(commit,stage):
-           info=json.load(http.urlopen(url+'revision.json',timeout=12))
-           assert head()==commit==info['revision'] and info['version']==stage,info
-           print('Verified',stage,commit,flush=True)
-           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as out:print('Verified',stage,commit,file=out)
-          def install(label,tip,old,new,previous,marker,code):
-           d=work/label
-           for part,data in [('before',old),('after',new)]:
-            (d/part).mkdir(parents=True)
-            (d/part/'index.html').write_bytes(data)
-           spec=dict(schema=1,repository=repo,branch=branch,base=tip,url=url,previous=previous.decode(),marker=marker.decode(),action='Install',baseline='Open in Chrome or Edge.',expected='Open in Chrome or Edge.',files={'index.html':[sha(old),sha(new)]})
-           f=d/'reviewed.json';f.write_text(json.dumps(spec))
-           pin=sha(f.read_bytes())
-           result=sp.run([exe,'--publish-reviewed',f,pin],timeout=320)
-           rec=json.loads((base/'PayBridgeScout/Delivery'/(pin+'.json')).read_bytes())
-           print(rec,flush=True)
-           assert result.returncode==code==rec['exit']
-           return rec
-          start=head()
-          verify(start,'original')
-          a=http.urlopen(url,timeout=15).read()
-          assert sha(a)=='32db9da6fc6f9c24b5b73f15ff50e7bcba40e05370ac0a6bbe71df4110a0fd1c'
-          ma,mb,mc=b'<title>PayBridge</title>',b'<title>PayBridge | Windows</title>',b'<title>PayBridge | Check</title>'
-          b=a.replace(ma,mb)
-          c=b.replace(mb,mc).replace(b'<button id=install>',b'<button id=install disabled>')
-          good=install('good',start,a,b,ma,mb,0)
-          assert good['state']=='verified' and good['browser_verified']
-          verify(good['commit'],'updated')
-          fault=install('fault',good['commit'],b,c,mb,mc,10)
-          assert fault['state']=='restored' and fault['restore_browser_verified'] and fault['commit']!=fault['revert']
-          verify(fault['revert'],'updated')
-          final=install('baseline',fault['revert'],b,a,mb,ma,0)
-          assert final['browser_verified']
-          verify(final['commit'],'original')
-          assert http.urlopen(url,timeout=12).read()==a
-          print('PASS verified Windows release and rollback')

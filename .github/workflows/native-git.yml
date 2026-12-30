@@ -1,0 +1,50 @@
+name: Cross-platform PayBridge Git transaction
+on:
+  push:
+    branches: [delivery-check-34]
+permissions:
+  contents: write
+jobs:
+  verify:
+    if: github.repository == 'vladvevers-creator/paybridge-deploy-test' && github.ref == 'refs/heads/delivery-check-34'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check pinned application
+        run: |
+          curl -fsS https://digitaldoor.global/paybridge/download/PayBridge-59b7eb29d92a9fe4.pyz -o PayBridge.pyz
+          echo '59b7eb29d92a9fe47b456b9848551e5a5711411ac83b5f64e2186e8e5618f28c  PayBridge.pyz' | shasum -a 256 -c -
+      - name: Test gitwork against a disposable branch only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_OS: ${{ matrix.os }}
+        run: |
+          gh auth setup-git
+          python - <<'PY'
+          import sys,os,tempfile,subprocess
+          from pathlib import Path
+          sys.path.insert(0,'PayBridge.pyz')
+          from changes import sha
+          import remote28 as g
+          target=os.environ['GITHUB_REPOSITORY']
+          branch='isolated-34-'+os.environ['TARGET_OS']
+          assert branch in ('isolated-34-ubuntu-24.04','isolated-34-macos-15-intel')
+          def head():return subprocess.check_output(['git','ls-remote',g.origin(target),'refs/heads/'+branch]).split()[0].decode()
+          with tempfile.TemporaryDirectory() as td:
+              new=b'<title>PayBridge acceptance 34</title>'
+              rec=dict(target=target,branch=branch,expected_base=head(),files={'platform34.html':[None,sha(new)]},log=str(Path(td)/'record.json'))
+              assert rec['expected_base']=='6a007db45fb86c7c9ba3bd653871606de3e8bf84'
+              g.gitwork(rec,{'platform34.html':new})
+              assert head()==rec['commit']
+              print('PUSH',rec['commit'])
+              g.gitwork(rec,{},True)
+              assert head()==rec['revert']
+              print('RESTORE',rec['revert'],rec['oldtree'])
+          PY

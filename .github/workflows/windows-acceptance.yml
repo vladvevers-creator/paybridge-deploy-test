@@ -1,0 +1,35 @@
+name: PayBridge Windows acceptance
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows-acceptance.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Verify clean machine and install released PayBridge
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\PayBridge Helper\PayBridge.exe'
+          $reg = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PayBridgeWindowsHelper_is1'
+          if ((Test-Path $exe) -or (Test-Path $reg)) { throw 'Not a clean installation' }
+          git --version
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version
+          $setup = Join-Path $env:RUNNER_TEMP 'PayBridgeSetup.exe'
+          Invoke-WebRequest https://digitaldoor.global/paybridge/download/PayBridgeSetup.exe -OutFile $setup
+          $digest = (Get-FileHash $setup).Hash
+          if ($digest -ne '3d688ed7bb5837b0ca76dffb457364ffa518ab6da08c261199321b97647a0396') { throw 'Unexpected installer' }
+          $result = Start-Process $setup -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-' -PassThru -Wait
+          if ($result.ExitCode -ne 0 -or !(Test-Path $exe)) { throw 'Install failed' }
+          $version = (Get-ItemProperty $reg).DisplayVersion
+          if ($version -ne '1.30.0') { throw 'Version mismatch' }
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) 'PayBridge.lnk'
+          if (!(Test-Path $shortcut)) { throw 'Missing desktop shortcut' }
+          $result = Start-Process $exe -ArgumentList '--check-paybridge' -PassThru -Wait
+          if ($result.ExitCode -ne 0) { throw 'Browser action failed' }
+          "PASS clean install, shortcut, Edge button: $version $digest" | Out-File -Append $env:GITHUB_STEP_SUMMARY
